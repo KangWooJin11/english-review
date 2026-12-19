@@ -486,7 +486,7 @@ import { initializeFirestore, getFirestore, persistentLocalCache, persistentMult
 /* ======================================================================
    상수
    ====================================================================== */
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 const CFG = window.APP_CONFIG || {};
 const OWNER_EMAIL = String(CFG.OWNER_EMAIL || '').trim().toLowerCase();
 const FB = CFG.firebaseConfig || {};
@@ -786,6 +786,18 @@ const sfx = {
     } catch { /* 오디오 실패는 무시 */ }
   },
 };
+// iPhone 무음 모드에서도 소리가 나도록 '재생용 오디오'로 요청 (Safari Audio Session API · 미지원 기기는 무시)
+const SILENT_WAV = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+const audioMode = {
+  unlocked: false,
+  set(type) { try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch { /* 무시 */ } },
+  unlock() {
+    if (rec.status !== 'recording') this.set('playback');
+    if (this.unlocked) return; this.unlocked = true;
+    try { const a = new Audio(SILENT_WAV); a.setAttribute('playsinline', ''); a.play().catch(() => {}); } catch { /* 무시 */ }
+    try { sfx.ensure(); } catch { /* 무시 */ }
+  },
+};
 function buzz(p) { if (state.local.vibrate && navigator.vibrate) { try { navigator.vibrate(p); } catch { /* 무시 */ } } }
 
 /* ======================================================================
@@ -917,9 +929,11 @@ const rec = {
     const mime = this.pickMime();
     if (mime === null || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.err = '이 브라우저는 녹음을 지원하지 않아요. 최신 Chrome이나 Safari에서 사용해 주세요.'; this.emit(); return; }
     let stream;
+    audioMode.set('play-and-record');
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
     catch (e) {
       const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      audioMode.set('playback');
       this.err = denied ? '🎙 마이크 권한이 꺼져 있어요. 주소창의 🔒(사이트 설정)에서 마이크를 "허용"으로 바꾼 뒤 다시 눌러 주세요. iPhone은 설정 → Safari → 마이크에서 바꿀 수 있어요.'
         : e && e.name === 'NotFoundError' ? '마이크를 찾을 수 없어요.' : `녹음을 시작할 수 없어요 (${(e && (e.name || e.message)) || '알 수 없는 오류'})`;
       this.emit(); return;
@@ -931,6 +945,7 @@ const rec = {
     mr.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
     mr.onstop = () => {
       stream.getTracks().forEach(t => t.stop());
+      audioMode.set('playback');
       if (this.mr !== mr) return;
       clearInterval(this.timer); this.mr = null; this.stream = null;
       if (!chunks.length) { this.status = 'idle'; this.err = '녹음된 소리가 없어요. 다시 시도해 주세요.'; this.emit(); return; }
@@ -957,7 +972,7 @@ const rec = {
     const mr = this.mr; this.mr = null;
     if (mr && mr.state !== 'inactive') { try { mr.stop(); } catch { /* 무시 */ } }
     clearInterval(this.timer);
-    if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
+    if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; audioMode.set('playback'); }
     if (this.audio) { this.audio.pause(); this.audio.removeAttribute('src'); this.audio = null; }
     if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
     this.blob = null; this.status = 'idle'; this.err = '';
@@ -2204,6 +2219,7 @@ async function copyText(t) {
   }
 }
 function bindEvents() {
+  document.addEventListener('pointerdown', () => audioMode.unlock(), { capture: true, passive: true });
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]'); if (!el) return;
     const fn = actions[el.dataset.action]; if (!fn) return;
